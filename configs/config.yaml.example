@@ -1,0 +1,17 @@
+db.primary_user: primary_user
+db.primary_password: shortify_password
+db.primary_db: shortify
+db.primary_port: 5433
+db.primary_host: localhost
+db.primary_max_idle_connections: 10
+db.max_idle_connections: 10
+db.max_open_connections: 20
+db.connection_max_lifetime: 2
+
+db.replica_user: replica_user
+db.replica_password: replica_password
+db.replica_db: shortify
+db.replica_port: 5434
+db.replica_host: localhost
+
+server.port: 9080

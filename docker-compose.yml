@@ -1,0 +1,135 @@
+services:
+  primary:
+    image: postgres:16-alpine
+    container_name: pg_primary
+    environment:
+      POSTGRES_USER: primary_user
+      POSTGRES_PASSWORD: shortify_password
+      POSTGRES_DB: shortify
+
+      REPLICATION_USER: replica_user
+      REPLICATION_PASSWORD: replica_password
+      REPLICATION_SLOT: replica_slot
+    ports:
+      - "5433:5432"
+    volumes:
+      - primary_data:/var/lib/postgresql/data
+      - ./dev/pg-repl/postgres/primary/init-primary.sh:/docker-entrypoint-initdb.d/init-primary.sh:ro
+    command: >
+      postgres
+      -c wal_level=replica
+      -c max_wal_senders=10
+      -c max_replication_slots=10
+      -c wal_keep_size=256MB
+      -c listen_addresses=*
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U primary_user -d shortify"]
+      interval: 3s
+      timeout: 3s
+      retries: 30
+
+  replica:
+    image: postgres:16-alpine
+    container_name: pg_replica
+    environment:
+      PRIMARY_HOST: primary
+      PRIMARY_PORT: 5432
+
+      REPLICATION_USER: replica_user
+      REPLICATION_PASSWORD: replica_password
+      REPLICATION_SLOT: replica_slot
+
+      PGDATA: /var/lib/postgresql/data
+    ports:
+      - "5434:5432"
+    volumes:
+      - replica_data:/var/lib/postgresql/data
+      - ./dev/pg-repl/postgres/replica/init-replica.sh:/scripts/init-replica.sh:ro
+    depends_on:
+      primary:
+        condition: service_healthy
+    command: ["sh", "/scripts/init-replica.sh"]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U primary_user -d shortify -h localhost -p 5432"]
+      interval: 3s
+      timeout: 3s
+      retries: 30
+
+  postgres-exporter-primary:
+    image: quay.io/prometheuscommunity/postgres-exporter
+    container_name: postgres_exporter_primary
+    restart: unless-stopped
+    environment:
+      DATA_SOURCE_URI: primary:5432/shortify?sslmode=disable
+      DATA_SOURCE_USER: primary_user
+      DATA_SOURCE_PASS: shortify_password
+    depends_on:
+      primary:
+        condition: service_healthy
+
+  postgres-exporter-replica:
+    image: quay.io/prometheuscommunity/postgres-exporter
+    container_name: postgres_exporter_replica
+    restart: unless-stopped
+    environment:
+      DATA_SOURCE_URI: replica:5432/shortify?sslmode=disable
+      DATA_SOURCE_USER: primary_user
+      DATA_SOURCE_PASS: shortify_password
+    depends_on:
+      replica:
+        condition: service_healthy
+
+  node-exporter:
+    image: quay.io/prometheus/node-exporter
+    container_name: node_exporter
+    command:
+      - --path.rootfs=/host
+    network_mode: host
+    pid: host
+    restart: unless-stopped
+    volumes:
+      - /:/host:ro,rslave
+
+  prometheus:
+    image: prom/prometheus
+    container_name: prometheus
+    restart: unless-stopped
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.path=/prometheus
+      - --web.enable-lifecycle
+    extra_hosts:
+      - host.docker.internal:host-gateway
+    ports:
+      - "9090:9090"
+    volumes:
+      - ./dev/monitoring/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - prometheus_data:/prometheus
+    depends_on:
+      - postgres-exporter-primary
+      - postgres-exporter-replica
+      - node-exporter
+
+  grafana:
+    image: grafana/grafana-oss
+    container_name: grafana
+    restart: unless-stopped
+    environment:
+      GF_SECURITY_ADMIN_USER: ${GRAFANA_ADMIN_USER:-admin}
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:-admin}
+      GF_USERS_ALLOW_SIGN_UP: "false"
+      GF_PATHS_PROVISIONING: /etc/grafana/provisioning
+    ports:
+      - "3000:3000"
+    volumes:
+      - grafana_data:/var/lib/grafana
+      - ./dev/monitoring/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./dev/monitoring/grafana/dashboards:/var/lib/grafana/dashboards:ro
+    depends_on:
+      - prometheus
+
+volumes:
+  primary_data:
+  replica_data:
+  prometheus_data:
+  grafana_data:
